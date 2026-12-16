@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ReminderHome(
     prefs: Options, session: Session?, visible: Boolean, model: HomeModel, window: Window,
-    failure: Boolean, blocked: Boolean, onToggle: () -> Unit,
+    failure: Boolean, blocked: Boolean, runningTimers: Int, onToggle: () -> Unit,
     onDay: () -> Unit, onAcknowledge: () -> Unit, onEdit: () -> Unit, onPermission: () -> Unit
 ) {
     val night = when (prefs.night) { 0 -> false; 1 -> true; else -> isSystemInDarkTheme() }
@@ -60,7 +60,8 @@ internal fun ReminderHome(
                         contentScale = ContentScale.FillBounds)
                     Row(Modifier.fillMaxWidth().padding(18.dp, 5.dp, 16.dp, 0.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("歇会儿 ✿", color = colors.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("歇会儿 ✿", color = colors.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f))
                         val label = if (night) "切换到浅色" else "切换到深色"
                         Box(Modifier.size(48.dp).clip(CircleShape).background(colors.paper.copy(alpha = .8f))
                             .clickable(onClickLabel = label) { model.night(!night) }
@@ -144,7 +145,7 @@ internal fun ReminderHome(
                         }
                         if (active) {
                             TextButton(onClick = onToggle) {
-                                Text("关闭全部并退出", color = colors.ink)
+                                Text(if (runningTimers == 0) "关闭全部并退出" else "关闭用屏提醒", color = colors.ink)
                             }
                         }
                         if (failure) Text("设置未能保存，请检查手机存储空间", color = colors.ink)
@@ -213,11 +214,20 @@ private fun Digits(due: Long, ink: Color, visible: Boolean) {
         }
     }
     val text = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+    ClockDigits(text, ink, Modifier.size(if (text.length == 5) 207.dp else 248.dp, 65.dp)
+        .semantics { contentDescription = "倒计时 $text" })
+}
+
+@Composable
+internal fun ClockDigits(text: String, ink: Color, modifier: Modifier) {
     val paths = remember { digitPaths.map { PathParser.createPathFromPathData(it).asComposePath() } }
-    Canvas(Modifier.size(if (text.length == 5) 207.dp else 248.dp, 65.dp)
-        .semantics { contentDescription = "倒计时 $text" }) {
-        val scale = minOf(size.width / (45 * (text.length-1) + 26), size.height / 65)
-        scale(scale, scale, Offset.Zero) {
+    Canvas(modifier) {
+        val width = 45 * text.length - 20 * text.count { it == ':' } + 2
+        val scale = minOf(size.width / width, size.height / 65)
+        withTransform({
+            translate(top = (size.height - 65 * scale) / 2)
+            scale(scale, scale, Offset.Zero)
+        }) {
             var x = 2f
             for (ch in text) {
                 if (ch == ':') {

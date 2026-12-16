@@ -72,7 +72,9 @@ class ReminderService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 live.value = null
                 stopSelf()
-                getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+                if (TimerStore.get(this@ReminderService).timers.value.none { it.running }) {
+                    getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+                }
                 return
             }
             val engine = cycle ?: return
