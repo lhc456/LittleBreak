@@ -1,0 +1,233 @@
+package org.littlebreak.app
+
+import android.app.*
+import android.content.*
+import android.os.*
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.io.IOException
+import java.time.LocalDate
+
+internal data class Session(val dueAt: Long?, val muted: Boolean, val alerting: Boolean, val inApp: Boolean)
+
+class ReminderService : Service() {
+    companion object {
+        private const val STATUS = 1
+        private const val ALERT = 2
+        private const val RUNNING = "running"
+        private const val BREAKS = "breaks"
+        private const val TOKEN = "banner"
+        private val live = MutableStateFlow<Session?>(null)
+        // Only the resumed home screen can host the animated banner.
+        internal var homeVisible = false
+        internal val session = live.asStateFlow()
+        internal const val ACK = "org.littlebreak.app.ACK"
+        internal const val TODAY = "org.littlebreak.app.TODAY"
+        internal const val RESUME = "org.littlebreak.app.RESUME"
+        internal const val QUIT = "org.littlebreak.app.QUIT"
+
+        internal fun available(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            return manager.areNotificationsEnabled() &&
+                manager.getNotificationChannel(BREAKS)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        internal fun command(context: Context, action: String) {
+            context.sendBroadcast(Intent(action).setPackage(context.packageName))
+        }
+    }
+
+    private val manager by lazy { getSystemService(NotificationManager::class.java) }
+    private val handler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var cycle: ReminderCycle? = null
+    private var options = Options()
+    private var started = false
+    private var exiting = false
+    private var inApp = false
+    private var shown: Long? = null
+    private var lastMuted: Long? = null
+    private var lastStatus: Pair<String, Boolean>? = null
+    private val deadline = Runnable { refresh() }
+
+    private val events = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refresh(off = intent.action == Intent.ACTION_SCREEN_OFF,
+                wake = intent.action == Intent.ACTION_USER_PRESENT || intent.action == Intent.ACTION_SCREEN_ON)
+        }
+    }
+
+    // Dynamic, private receiver. An old action cannot restart a stopped service.
+    private val controls = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (exiting) return
+            if (intent.hasExtra(TOKEN) && intent.getLongExtra(TOKEN, -1) != shown) return
+            if (intent.action == QUIT) {
+                exiting = true
+                handler.removeCallbacks(deadline)
+                scope.cancel()
+                manager.cancel(ALERT)
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                live.value = null
+                stopSelf()
+                getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+                return
+            }
+            val engine = cycle ?: return
+            when (intent.action) {
+                ACK -> engine.acknowledge()
+                TODAY -> engine.mute(LocalDate.now().toEpochDay())
+                RESUME -> engine.unmute()
+                else -> return
+            }
+            refresh()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        manager.createNotificationChannel(NotificationChannel(
+            RUNNING, "计时状态", NotificationManager.IMPORTANCE_LOW
+        ).apply { setSound(null, null); setShowBadge(false) })
+        manager.createNotificationChannel(NotificationChannel(
+            BREAKS, "休息提醒", NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            setSound(null, null)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 160, 90, 120)
+            setShowBadge(false)
+        })
+        ContextCompat.registerReceiver(this, controls, IntentFilter().apply {
+            listOf(ACK, TODAY, RESUME, QUIT).forEach { addAction(it) }
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        startForeground(STATUS, status("正在准备提醒", false, loading = true))
+        registerReceiver(events, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        })
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (started) return START_STICKY
+        started = true
+        val recovering = intent == null
+        scope.launch {
+            try {
+                if (!recovering) applicationContext.saveMute(null)
+                lastMuted = applicationContext.savedMute()
+            } catch (_: IOException) {
+                stopSelf()
+                return@launch
+            }
+            applicationContext.options().distinctUntilChanged()
+                .collect { prefs ->
+                    val minutes = prefs.minutes
+                    val first = cycle == null
+                    if (first) cycle = ReminderCycle(minutes * 60_000L, lastMuted)
+                    else cycle?.changeInterval(minutes * 60_000L)
+                    options = prefs
+                    refresh(wake = first && recovering)
+                }
+        }
+        return START_STICKY
+    }
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun refresh(off: Boolean = false, wake: Boolean = false) {
+        val engine = cycle ?: return
+        if (exiting) return
+        handler.removeCallbacks(deadline)
+        if (!available(this)) { stopSelf(); return }
+        val now = SystemClock.elapsedRealtime()
+        val unlocked = !off && getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        engine.update(now, LocalDate.now().toEpochDay(), unlocked, wake)
+        val mutedOn = engine.mutedDay
+        if (lastMuted != mutedOn) {
+            lastMuted = mutedOn
+            scope.launch {
+                try { applicationContext.saveMute(mutedOn) }
+                catch (_: IOException) { stopSelf() }
+            }
+        }
+        val banner = engine.bannerUntil
+        if (banner != shown) {
+            shown = banner
+            // Decide once per reminder so switching apps never fires it twice.
+            inApp = banner != null && homeVisible
+            if (banner == null) manager.cancel(ALERT)
+            else if (!inApp) showReminder(banner)
+        }
+        engine.nextEvent?.let {
+            handler.postDelayed(deadline, (it - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+        }
+        val muted = mutedOn != null
+        live.value = Session(engine.dueAt, muted, banner != null, inApp)
+        val text = when {
+            muted -> "今日已暂停 · 次日解锁后重新计时"
+            !unlocked -> "锁屏暂停中 · 解锁后继续"
+            else -> "每 ${options.minutes} 分钟 · ${options.prompt}"
+        }
+        if (lastStatus != (text to muted)) {
+            lastStatus = text to muted
+            manager.notify(STATUS, status(text, muted))
+        }
+    }
+
+    private fun action(name: String, token: Long? = null): PendingIntent {
+        val intent = Intent(name).setPackage(packageName)
+        if (token != null) intent.putExtra(TOKEN, token)
+        return PendingIntent.getBroadcast(this, if (token == null) 0 else 1, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun notice(channel: String) = NotificationCompat.Builder(this, channel)
+        .setSmallIcon(R.drawable.ic_break)
+        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setAllowSystemGeneratedContextualActions(false)
+        .setShowWhen(false)
+
+    private fun showReminder(token: Long) {
+        val ack = action(ACK, token)
+        val card = reminderNotification(options, ack, action(TODAY, token))
+        manager.notify(ALERT, notice(BREAKS)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentTitle(options.prompt)
+            .setContentText("已用屏 ${options.minutes} 分钟，歇会儿吧")
+            .setTimeoutAfter(ReminderCycle.BANNER_MS)
+            .setDeleteIntent(ack)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomHeadsUpContentView(card)
+            .setCustomBigContentView(card)
+            .build())
+    }
+
+    private fun status(text: String, muted: Boolean, loading: Boolean = false): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val builder = notice(RUNNING).setContentIntent(open)
+            .setContentTitle("歇会儿 · 用屏提醒")
+            .setContentText(text).setSilent(true).setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (!loading) {
+            if (muted) builder.addAction(0, "现在恢复", action(RESUME))
+            else builder.addAction(0, "今天不再提醒", action(TODAY))
+        }
+        return builder.build()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(deadline)
+        scope.cancel()
+        unregisterReceiver(events)
+        unregisterReceiver(controls)
+        live.value = null
+        manager.cancel(ALERT)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}
