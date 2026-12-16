@@ -107,6 +107,22 @@ internal class TimerStore private constructor(private val app: Application) {
         notices.cancel(id, ALERT)
     }
 
+    fun startHabit(habit: Habit): String {
+        val id = "habit-" + habit.id
+        update { list, now ->
+            val existing = list.find { it.id == id }
+            if (existing != null && (existing.running || (!existing.finished && existing.accumulated > 0))) {
+                list // Keep a running or paused session intact.
+            } else {
+                val others = list.filterNot { it.id == id }
+                val config = TimerConfig(TimerKind.COUNTDOWN, habit.title, habit.minutes * 60).distinctName(others)
+                listOf(Timer(id, config).toggle(now)) + others
+            }
+        }
+        notices.cancel(id, ALERT)
+        return id
+    }
+
     fun refresh() = update(null)
 
     private fun update(action: ((List<Timer>, Long) -> List<Timer>)?) {

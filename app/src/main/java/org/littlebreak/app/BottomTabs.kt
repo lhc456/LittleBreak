@@ -18,9 +18,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+internal enum class AppTab(val label: String, val icon: Control) {
+    HOME("用屏提醒", Control.BELL), TIMERS("计时器", Control.WATCH), HABITS("习惯", Control.HABIT)
+}
+
 @Composable
 internal fun BottomTabs(
-    prefs: Options, timerPage: Boolean, select: (Boolean) -> Unit
+    prefs: Options, current: AppTab, select: (AppTab) -> Unit
 ) {
     val dark = if (prefs.night == -1) isSystemInDarkTheme() else prefs.night == 1
     val p = palette(prefs.pet, dark, if (prefs.custom) prefs.hue.toFloat() else null)
@@ -30,14 +34,14 @@ internal fun BottomTabs(
         Row(Modifier.widthIn(max = 540.dp).fillMaxWidth().selectableGroup()
             .padding(horizontal = 8.dp, vertical = if (compact) 0.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (isTimer in listOf(false, true)) {
-                val selected = timerPage == isTimer
-                val label = if (isTimer) "计时器" else "用屏提醒"
+            for (tab in AppTab.values()) {
+                val selected = current == tab
+                val label = tab.label
                 val icon: @Composable () -> Unit = {
-                    Box(Modifier.size(64.dp, 32.dp)
+                    Box(Modifier.size(if (compact) 40.dp else 64.dp, 32.dp)
                         .background(if (selected) p.accent else Color.Transparent, CircleShape),
                         contentAlignment = Alignment.Center) {
-                        ControlIcon(if (isTimer) Control.WATCH else Control.BELL,
+                        ControlIcon(tab.icon,
                             if (selected) p.on else p.ink)
                     }
                 }
@@ -46,11 +50,11 @@ internal fun BottomTabs(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
                 }
                 Box(Modifier.weight(1f).clip(CircleShape)
-                    .selectable(selected, role = Role.Tab, onClick = { select(isTimer) })
+                    .selectable(selected, role = Role.Tab, onClick = { select(tab) })
                     .heightIn(min = if (compact) 48.dp else 60.dp), contentAlignment = Alignment.Center) {
                     if (compact) {
                         Row(verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             icon()
                             title()
                         }

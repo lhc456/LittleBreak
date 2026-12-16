@@ -26,12 +26,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private val timers by lazy { TimerStore.get(this) }
-    private var timerPage by mutableStateOf(false)
+    private val habits by lazy { HabitStore.get(this) }
+    private var tab by mutableStateOf(AppTab.HOME)
+    private var openToday by mutableStateOf(false)
+    private var habitNotifications by mutableStateOf(false)
+    private var timerFromHabit by mutableStateOf(false)
     private var targetTimer by mutableStateOf<String?>(null)
     private var canNotify by mutableStateOf(false)
     private var exact by mutableStateOf(false)
     private val timerPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         canNotify = timers.canNotify()
+        habitNotifications = habits.canNotify()
     }
 
     private fun askForTimerNotifications() {
@@ -54,18 +59,32 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         timers.refresh()
+        habits.refresh()
         canNotify = timers.canNotify()
+        habitNotifications = habits.canNotify()
         exact = timers.precise()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        timerPage = intent.action == TimerStore.OPEN
-        targetTimer = if (timerPage) intent.data?.schemeSpecificPart else null
+        route(intent)
+    }
+
+    private fun route(intent: Intent) {
+        tab = when (intent.action) {
+            TimerStore.OPEN -> AppTab.TIMERS
+            HabitStore.OPEN -> AppTab.HABITS
+            else -> AppTab.HOME
+        }
+        openToday = tab == AppTab.HABITS
+        timerFromHabit = false
+        targetTimer = if (tab == AppTab.TIMERS) intent.data?.schemeSpecificPart else null
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("timerPage", timerPage)
+        outState.putString("tab", tab.name)
+        outState.putBoolean("fromHabit", timerFromHabit)
+        outState.putBoolean("openToday", openToday)
         outState.putString("targetTimer", targetTimer)
         super.onSaveInstanceState(outState)
     }
@@ -99,9 +118,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        timerPage = savedInstanceState?.getBoolean("timerPage") ?: (intent.action == TimerStore.OPEN)
-        targetTimer = if (savedInstanceState != null) savedInstanceState.getString("targetTimer")
-            else if (timerPage) intent.data?.schemeSpecificPart else null
+        if (savedInstanceState == null) route(intent) else {
+            tab = AppTab.valueOf(savedInstanceState.getString("tab") ?: AppTab.HOME.name)
+            targetTimer = savedInstanceState.getString("targetTimer")
+            timerFromHabit = savedInstanceState.getBoolean("fromHabit")
+            openToday = savedInstanceState.getBoolean("openToday")
+        }
         setContent {
             val clocks by timers.timers.collectAsState()
             val options by model.settings.collectAsState()
@@ -109,10 +131,10 @@ class MainActivity : ComponentActivity() {
             val failure by model.failed.collectAsState()
             var editing by rememberSaveable { mutableStateOf(false) }
             val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
-            DisposableEffect(lifecycle, editing, timerPage) {
+            DisposableEffect(lifecycle, editing, tab) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                     when (event) {
-                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> ReminderService.homeVisible = !editing && !timerPage
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> ReminderService.homeVisible = !editing && tab == AppTab.HOME
                         androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> ReminderService.homeVisible = false
                         else -> Unit
                     }
@@ -125,17 +147,28 @@ class MainActivity : ComponentActivity() {
             }
             val tabState = rememberSaveableStateHolder()
             val running = clocks.count { it.running }
-            fun selectTab(showTimers: Boolean) {
+            fun selectTab(next: AppTab) {
                 targetTimer = null
-                timerPage = showTimers
+                openToday = false
+                timerFromHabit = false
+                tab = next
             }
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    tabState.SaveableStateProvider(timerPage) {
-                        if (timerPage) {
+                    tabState.SaveableStateProvider(tab.name) {
+                        if (tab == AppTab.HABITS) {
+                            HabitPage(options, window, foreground, habits, habitNotifications, exact,
+                                openToday, { openToday = false }, { selectTab(AppTab.HOME) },
+                                ::askForTimerNotifications, ::settings) { habit ->
+                                if (!canNotify) askForTimerNotifications()
+                                targetTimer = timers.startHabit(habit)
+                                timerFromHabit = true
+                                tab = AppTab.TIMERS
+                            }
+                        } else if (tab == AppTab.TIMERS) {
                             TimerPage(options, window, foreground, timers, clocks, canNotify, exact,
                                 targetId = targetTimer, onTargetHandled = { targetTimer = null },
-                                onBack = { selectTab(false) },
+                                onBack = { selectTab(if (timerFromHabit) AppTab.HABITS else AppTab.HOME) },
                                 askNotifications = ::askForTimerNotifications, settings = ::settings)
                         } else ReminderHome(
                             options, session, foreground, model, window, failure, blocked,
@@ -149,9 +182,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                BottomTabs(options, timerPage, ::selectTab)
+                BottomTabs(options, tab, ::selectTab)
             }
-            if (editing && !timerPage) EditReminder(options, model, onDismiss = { editing = false })
+            if (editing && tab == AppTab.HOME) EditReminder(options, model, onDismiss = { editing = false })
         }
     }
 }
