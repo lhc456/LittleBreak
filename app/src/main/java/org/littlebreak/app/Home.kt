@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 internal fun ReminderHome(
     prefs: Options, session: Session?, visible: Boolean, model: HomeModel, window: Window,
     failure: Boolean, blocked: Boolean, runningTimers: Int, onToggle: () -> Unit,
-    onDay: () -> Unit, onAcknowledge: () -> Unit, onEdit: () -> Unit, onPermission: () -> Unit
+    onDay: () -> Unit, onEdit: () -> Unit, onPermission: () -> Unit
 ) {
     val night = when (prefs.night) { 0 -> false; 1 -> true; else -> isSystemInDarkTheme() }
     var hue by remember(prefs.hue) { mutableStateOf(prefs.hue.toFloat()) }
@@ -83,7 +83,7 @@ internal fun ReminderHome(
                             !active -> "提醒已关闭"
                             muted -> "今天不再提醒"
                             alerting -> "本轮计时结束"
-                            session?.dueAt == null -> "锁屏暂停中"
+                            session?.dueAt == null -> "本轮已清零"
                             else -> "距离下次提醒"
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -94,7 +94,7 @@ internal fun ReminderHome(
                         else Box(Modifier.height(65.dp), contentAlignment = Alignment.Center) {
                             val label = when {
                                 muted -> "明天解锁后重新计时"
-                                active -> "解锁后继续"
+                                active -> "解锁后重新计时"
                                 else -> "好好放松吧"
                             }
                             Text(label, color = colors.ink, textAlign = TextAlign.Center,
@@ -155,7 +155,7 @@ internal fun ReminderHome(
                     if (diary) Box(Modifier.align(Alignment.TopCenter).size(75.dp, 17.dp)
                         .background(Color(0xFFFFDD9D)))
                 }
-                Text(if (muted) "今天的剩余时间都不会打扰你" else "锁屏暂停 · 满 2 分钟后重新计时", color = colors.ink.copy(alpha = .8f),
+                Text(if (muted) "今天的剩余时间都不会打扰你" else "息屏即清零 · 解锁后从头计时", color = colors.ink.copy(alpha = .8f),
                     fontSize = 13.sp, modifier = Modifier.padding(top = if (diary) 12.dp else 0.dp))
                 Canvas(Modifier.fillMaxWidth().padding(22.dp, 15.dp).height(1.dp)) {
                     drawLine(colors.ink.copy(alpha = .28f), Offset.Zero, Offset(size.width,0f),
@@ -194,7 +194,6 @@ internal fun ReminderHome(
                 Spacer(Modifier.height(14.dp))
             }
         }
-        BreakBanner(session?.inApp == true, prefs, colors, onAcknowledge, onDay)
     }
 }
 
@@ -254,24 +253,46 @@ internal fun EditReminder(prefs: Options, model: HomeModel, onDismiss: () -> Uni
     val scheme = if (dark) darkColorScheme() else lightColorScheme()
     MaterialTheme(colorScheme = scheme.copy(primary = p.ink, surface = p.paper, onSurface = p.ink,
         onSurfaceVariant = p.ink, surfaceTint = p.paper)) {
-        AlertDialog(onDismissRequest = onDismiss, title = { Text("提醒设置") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(value = minutes, onValueChange = { v ->
-                        if (v.length <= 3 && v.all { it in '0'..'9' }) minutes = v
-                    }, label = { Text("间隔（1–180 分钟）") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                    OutlinedTextField(value = message, onValueChange = { if (it.length <= 24) message = it },
-                        label = { Text("提醒内容") }, singleLine = true)
-                    Text("修改间隔后会重新计时。锁屏暂停，锁屏满两分钟后解锁会开始新一轮。", fontSize = 13.sp)
+        ThemedDialog(p, prefs.pet, "提醒设置", "保存设置", onDismiss, enabled = valid,
+            confirm = {
+                model.timing(minutes.toInt(), message.trim())
+                onDismiss()
+            }) {
+            OutlinedTextField(value = minutes, onValueChange = { v ->
+                if (v.length <= 3 && v.all { it in '0'..'9' }) minutes = v
+            }, modifier = Modifier.fillMaxWidth(), shape = dialogFieldShape,
+                label = { Text("提醒间隔（分钟）") }, singleLine = true,
+                isError = minutes.toIntOrNull() !in 1..180,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            if (minutes.toIntOrNull() !in 1..180) {
+                Text("请输入 1 到 180 分钟", color = MaterialTheme.colorScheme.error)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(15, 20, 30, 45).forEach { value ->
+                    val chosen = minutes.toIntOrNull() == value
+                    TextButton(onClick = { minutes = value.toString() },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                            selected = chosen
+                            contentDescription = "$value 分钟"
+                        }, contentPadding = PaddingValues(4.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (chosen) p.ink else p.soft,
+                            contentColor = if (chosen) p.paper else p.ink)) {
+                        Text(value.toString(), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            confirmButton = {
-                Button(enabled = valid, colors = ButtonDefaults.buttonColors(
-                    containerColor = p.accent, contentColor = p.on), onClick = {
-                    model.timing(minutes.toInt(), message.trim()); onDismiss()
-                }) { Text("保存") }
-            })
+            }
+            OutlinedTextField(value = message, onValueChange = { if (it.length <= 24) message = it },
+                modifier = Modifier.fillMaxWidth(), shape = dialogFieldShape,
+                label = { Text("提醒内容") }, singleLine = true, isError = message.isBlank())
+            if (message.isBlank()) Text("请输入提醒内容", color = MaterialTheme.colorScheme.error)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ControlIcon(Control.MOON, p.ink, 18.dp)
+                Text("息屏即清零，解锁后从完整间隔开始。", style = MaterialTheme.typography.bodySmall)
+            }
+            if (valid && prefs.minutes != minutes.toIntOrNull()) {
+                Text("保存后将按新间隔重新计时。", style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }

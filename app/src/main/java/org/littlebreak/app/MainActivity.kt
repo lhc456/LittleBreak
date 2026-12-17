@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -16,10 +17,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<HomeModel>()
     private var blocked by mutableStateOf(false)
+    private var resumed by mutableStateOf(false)
     private var foreground by mutableStateOf(false)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) turnOn() else blocked = true
@@ -58,11 +61,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        ReminderService.appVisible = true
+        ReminderService.syncScreen(this)
         timers.refresh()
         habits.refresh()
         canNotify = timers.canNotify()
         habitNotifications = habits.canNotify()
         exact = timers.precise()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (resumed && hasFocus) ReminderService.syncScreen(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -95,7 +106,15 @@ class MainActivity : ComponentActivity() {
         if (ReminderService.available(this)) blocked = false
     }
 
+    override fun onPause() {
+        resumed = false
+        ReminderService.appVisible = false
+        ReminderService.syncScreen(this)
+        super.onPause()
+    }
+
     override fun onStop() {
+        ReminderService.syncScreen(this)
         foreground = false
         super.onStop()
     }
@@ -130,19 +149,23 @@ class MainActivity : ComponentActivity() {
             val session by ReminderService.session.collectAsState()
             val failure by model.failed.collectAsState()
             var editing by rememberSaveable { mutableStateOf(false) }
-            val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
-            DisposableEffect(lifecycle, editing, tab) {
-                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    when (event) {
-                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> ReminderService.homeVisible = !editing && tab == AppTab.HOME
-                        androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> ReminderService.homeVisible = false
-                        else -> Unit
+            // If the service callback is late, reconcile both the zero crossing
+            // and banner expiry. The service alone advances the cycle.
+            val next = session?.nextEvent
+            LaunchedEffect(resumed, next) {
+                if (resumed && next != null) {
+                    // A single long delay also runs on uptime. Recheck elapsed time
+                    // while visible in case sleep did not pause this Activity.
+                    val sleepAtStart = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+                    while (true) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - SystemClock.uptimeMillis() - sleepAtStart >= ReminderCycle.SLEEP_GAP_MS) break
+                        val left = next - now + 250L
+                        if (left <= 0) break
+                        delay(minOf(left, 1_000L))
                     }
-                }
-                lifecycle.addObserver(observer)
-                onDispose {
-                    lifecycle.removeObserver(observer)
-                    ReminderService.homeVisible = false
+                    if (ReminderService.session.value?.nextEvent == next)
+                        ReminderService.syncScreen(this@MainActivity)
                 }
             }
             val tabState = rememberSaveableStateHolder()
@@ -176,7 +199,6 @@ class MainActivity : ComponentActivity() {
                             onToggle = ::toggle,
                             onDay = { ReminderService.command(this@MainActivity,
                                 if (session?.muted == true) ReminderService.RESUME else ReminderService.TODAY) },
-                            onAcknowledge = { ReminderService.command(this@MainActivity, ReminderService.ACK) },
                             onEdit = { editing = true },
                             onPermission = { settings() }
                         )
@@ -185,6 +207,9 @@ class MainActivity : ComponentActivity() {
                 BottomTabs(options, tab, ::selectTab)
             }
             if (editing && tab == AppTab.HOME) EditReminder(options, model, onDismiss = { editing = false })
+            if (resumed) BreakBanner(session?.alerting == true, options,
+                acknowledge = { ReminderService.command(this, ReminderService.ACK) },
+                mute = { ReminderService.command(this, ReminderService.TODAY) })
         }
     }
 }

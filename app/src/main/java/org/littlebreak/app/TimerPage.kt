@@ -128,7 +128,7 @@ internal fun TimerPage(
         }
         editing?.let { id ->
             val previous = timers.find { it.id == id }
-            TimerEditor(previous, filter ?: TimerKind.POMODORO, p, dismiss = { editing = null }) { config ->
+            TimerEditor(previous, filter ?: TimerKind.POMODORO, p, options.pet, dismiss = { editing = null }) { config ->
                 if (previous == null) add(config)
                 else store.change(id) { item, _ -> item.edit(config.distinctName(timers, exceptId = item.id)) }
                 editing = null
@@ -138,15 +138,14 @@ internal fun TimerPage(
             val delete = removing != null
             val verb = if (delete) "删除" else "重置"
             val dismiss = { removing = null; resetting = null }
-            AlertDialog(onDismissRequest = dismiss,
-                title = { Text("$verb「${timer.config.name}」？") },
-                text = { Text(if (delete) "计时器和当前进度将一并删除。" else "清除本次进度，保留计时设置。") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        store.change(timer.id) { item, _ -> if (delete) null else item.reset() }
-                        dismiss()
-                    }) { Text(verb, color = MaterialTheme.colorScheme.error) }
-                }, dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+            ThemedDialog(p, options.pet, "${verb}计时器？", verb, dismiss, destructive = true,
+                confirm = {
+                    store.change(timer.id) { item, _ -> if (delete) null else item.reset() }
+                    dismiss()
+                }) {
+                Text(timer.config.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(if (delete) "计时器和当前进度将一并删除。" else "清除本次进度，保留计时设置。")
+            }
         }
     }
 }

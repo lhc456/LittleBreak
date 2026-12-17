@@ -3,6 +3,8 @@ package org.littlebreak.app
 import android.app.*
 import android.content.*
 import android.os.*
+import android.hardware.display.DisplayManager
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
@@ -10,7 +12,10 @@ import kotlinx.coroutines.flow.*
 import java.io.IOException
 import java.time.LocalDate
 
-internal data class Session(val dueAt: Long?, val muted: Boolean, val alerting: Boolean, val inApp: Boolean)
+internal data class Session(val dueAt: Long?, val muted: Boolean, val bannerUntil: Long?) {
+    val alerting get() = bannerUntil != null
+    val nextEvent get() = bannerUntil ?: dueAt
+}
 
 class ReminderService : Service() {
     companion object {
@@ -20,9 +25,18 @@ class ReminderService : Service() {
         private const val BREAKS = "breaks"
         private const val TOKEN = "banner"
         private val live = MutableStateFlow<Session?>(null)
-        // Only the resumed home screen can host the animated banner.
-        internal var homeVisible = false
+        internal var appVisible = false
+        private const val SCREEN_BREAK = "org.littlebreak.app.SCREEN_BREAK"
+
+        // Capture the state at pause/stop, even if the broadcast runs after wake-up.
+        internal fun syncScreen(context: Context) {
+            if (live.value == null) return
+            val locked = !context.getSystemService(PowerManager::class.java).isInteractive ||
+                context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+            command(context, if (locked) SCREEN_BREAK else SYNC)
+        }
         internal val session = live.asStateFlow()
+        private const val SYNC = "org.littlebreak.app.SYNC"
         internal const val ACK = "org.littlebreak.app.ACK"
         internal const val TODAY = "org.littlebreak.app.TODAY"
         internal const val RESUME = "org.littlebreak.app.RESUME"
@@ -46,16 +60,33 @@ class ReminderService : Service() {
     private var options = Options()
     private var started = false
     private var exiting = false
-    private var inApp = false
     private var shown: Long? = null
     private var lastMuted: Long? = null
     private var lastStatus: Pair<String, Boolean>? = null
     private val deadline = Runnable { refresh() }
+    private var wakeChecks = 0
+    private val checkUnlock = Runnable { refresh(rechecking = true) }
+
+    private val displays by lazy { getSystemService(DisplayManager::class.java) }
+    private fun screenLit() = displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+    private var lastLit = false
+    private val displayEvents = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = Unit
+        override fun onDisplayRemoved(id: Int) = Unit
+        override fun onDisplayChanged(id: Int) {
+            if (id != Display.DEFAULT_DISPLAY) return
+            val lit = screenLit()
+            if (lit == lastLit) return // Ignore brightness and refresh rate changes.
+            lastLit = lit
+            refresh(off = !lit, wake = lit)
+        }
+    }
 
     private val events = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             refresh(off = intent.action == Intent.ACTION_SCREEN_OFF,
-                wake = intent.action == Intent.ACTION_USER_PRESENT || intent.action == Intent.ACTION_SCREEN_ON)
+                wake = intent.action == Intent.ACTION_USER_PRESENT || intent.action == Intent.ACTION_SCREEN_ON,
+                screenOn = intent.action == Intent.ACTION_SCREEN_ON)
         }
     }
 
@@ -79,12 +110,13 @@ class ReminderService : Service() {
             }
             val engine = cycle ?: return
             when (intent.action) {
+                SYNC, SCREEN_BREAK -> Unit
                 ACK -> engine.acknowledge()
                 TODAY -> engine.mute(LocalDate.now().toEpochDay())
                 RESUME -> engine.unmute()
                 else -> return
             }
-            refresh()
+            refresh(screenOn = intent.action == SCREEN_BREAK)
         }
     }
 
@@ -102,9 +134,11 @@ class ReminderService : Service() {
             setShowBadge(false)
         })
         ContextCompat.registerReceiver(this, controls, IntentFilter().apply {
-            listOf(ACK, TODAY, RESUME, QUIT).forEach { addAction(it) }
+            listOf(ACK, TODAY, RESUME, QUIT, SYNC, SCREEN_BREAK).forEach { addAction(it) }
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         startForeground(STATUS, status("正在准备提醒", false, loading = true))
+        lastLit = screenLit()
+        displays.registerDisplayListener(displayEvents, handler)
         registerReceiver(events, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -138,15 +172,27 @@ class ReminderService : Service() {
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun refresh(off: Boolean = false, wake: Boolean = false) {
+    private fun refresh(off: Boolean = false, wake: Boolean = false, screenOn: Boolean = false,
+                        rechecking: Boolean = false) {
         val engine = cycle ?: return
         if (exiting) return
         handler.removeCallbacks(deadline)
         if (!available(this)) { stopSelf(); return }
         val now = SystemClock.elapsedRealtime()
-        val unlocked = !off && getSystemService(PowerManager::class.java).isInteractive &&
+        val unlocked = !off && screenLit() && getSystemService(PowerManager::class.java).isInteractive &&
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        engine.update(now, LocalDate.now().toEpochDay(), unlocked, wake)
+        // The display, keyguard and interactive flags can settle in different orders.
+        if (off || unlocked || wake || rechecking) {
+            handler.removeCallbacks(checkUnlock)
+            if (wake) wakeChecks = 4
+            if (off || unlocked) wakeChecks = 0
+            if (wakeChecks > 0) {
+                wakeChecks--
+                handler.postDelayed(checkUnlock, 500L)
+            }
+        }
+        engine.update(now, LocalDate.now().toEpochDay(), unlocked, wake || rechecking, screenOn,
+            totalSleepMs = now - SystemClock.uptimeMillis())
         val mutedOn = engine.mutedDay
         if (lastMuted != mutedOn) {
             lastMuted = mutedOn
@@ -158,19 +204,20 @@ class ReminderService : Service() {
         val banner = engine.bannerUntil
         if (banner != shown) {
             shown = banner
-            // Decide once per reminder so switching apps never fires it twice.
-            inApp = banner != null && homeVisible
             if (banner == null) manager.cancel(ALERT)
-            else if (!inApp) showReminder(banner)
+            else if (!appVisible) showReminder(banner)
+        } else if (banner != null && appVisible) {
+            // A still-active notification is now presented in the foreground.
+            manager.cancel(ALERT)
         }
         engine.nextEvent?.let {
             handler.postDelayed(deadline, (it - SystemClock.elapsedRealtime()).coerceAtLeast(1))
         }
         val muted = mutedOn != null
-        live.value = Session(engine.dueAt, muted, banner != null, inApp)
+        live.value = Session(engine.dueAt, muted, banner)
         val text = when {
             muted -> "今日已暂停 · 次日解锁后重新计时"
-            !unlocked -> "锁屏暂停中 · 解锁后继续"
+            !unlocked -> "本轮已清零 · 解锁后从 ${options.minutes} 分钟开始"
             else -> "每 ${options.minutes} 分钟 · ${options.prompt}"
         }
         if (lastStatus != (text to muted)) {
@@ -224,7 +271,9 @@ class ReminderService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(deadline)
+        handler.removeCallbacks(checkUnlock)
         scope.cancel()
+        displays.unregisterDisplayListener(displayEvents)
         unregisterReceiver(events)
         unregisterReceiver(controls)
         live.value = null

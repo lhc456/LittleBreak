@@ -14,6 +14,10 @@ internal class ReminderCycle(
     var bannerUntil: Long? = null
         private set
 
+    // elapsedRealtime includes deep sleep, Handler's uptime clock does not.
+    // Compare the offset, not wall time or how long the app was in the background.
+    private var previousSleep: Long? = null
+
     val dueAt get() = if (bannerUntil == null && mutedDay == null) timer.dueAt else null
     val nextEvent get() = bannerUntil ?: dueAt
 
@@ -41,15 +45,20 @@ internal class ReminderCycle(
         timer = BreakTimer(interval)
     }
 
-    fun update(now: Long, day: Long, unlocked: Boolean, unlockEvent: Boolean = false) {
+    fun update(now: Long, day: Long, unlocked: Boolean, unlockEvent: Boolean = false,
+               screenOn: Boolean = false, totalSleepMs: Long = 0L) {
+        // SCREEN_ON also invalidates stale state when SCREEN_OFF was missed.
+        val suspended = previousSleep?.let { totalSleepMs - it >= SLEEP_GAP_MS } == true
+        previousSleep = totalSleepMs
+        if (screenOn || suspended) reset()
         val muted = mutedDay
         if (muted != null) {
-            if (!unlocked || !unlockEvent || day <= muted) return
+            if (!unlocked || (!unlockEvent && !suspended) || day <= muted) return
             unmute()
         }
         if (!unlocked) {
             acknowledge()
-            timer.pause(now)
+            timer.stop()
             return
         }
         val end = bannerUntil
@@ -57,9 +66,13 @@ internal class ReminderCycle(
             if (now < end) return
             acknowledge()
         }
-        timer.resume(now)
+        timer.start(now)
         if (timer.takeReminder(now)) bannerUntil = now + BANNER_MS
     }
 
-    companion object { const val BANNER_MS = 6_000L }
+    companion object {
+        const val BANNER_MS = 6_000L
+        // Tolerance only for fallback clock sampling. Actual screen-off always resets.
+        const val SLEEP_GAP_MS = 1_000L
+    }
 }

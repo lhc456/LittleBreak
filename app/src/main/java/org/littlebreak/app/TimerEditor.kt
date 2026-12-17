@@ -2,21 +2,18 @@ package org.littlebreak.app
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TimerEditor(
-    previous: Timer?, initial: TimerKind, p: Palette, dismiss: () -> Unit, save: (TimerConfig) -> Unit
+    previous: Timer?, initial: TimerKind, p: Palette, pet: Int, dismiss: () -> Unit, save: (TimerConfig) -> Unit
 ) {
     val old = previous?.config
     var kind by rememberSaveable { mutableStateOf(old?.kind ?: initial) }
@@ -45,49 +42,34 @@ internal fun TimerEditor(
     }
     val resets = old != null && config != null && old.copy(name = title) != config &&
         (previous.running || previous.accumulated > 0)
-    Dialog(onDismissRequest = dismiss) {
-        Surface(shape = RoundedCornerShape(26.dp), color = p.paper, contentColor = p.ink) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (old == null) "添加计时器" else "编辑${kind.label}",
-                        fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    if (old == null) TimerChoices(p, kind, false) { if (it != null) kind = it }
-                    OutlinedTextField(value = name, onValueChange = { if (it.length <= 24) name = it },
-                        label = { Text("名称（可选）") }, placeholder = { Text(kind.label) },
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
-                    when (kind) {
-                        TimerKind.POMODORO -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumberBox("专注", focus, 3) { focus = it }
-                                NumberBox("休息", rest, 3) { rest = it }
-                                NumberBox("轮数", rounds, 2) { rounds = it }
-                            }
-                            Hint(if (config == null) "专注和休息各 1–180 分钟，轮数 1–12。"
-                                else "专注 $work 分钟，休息 $pause 分钟。共 $count 轮，最后一轮专注后结束。", config == null)
-                        }
-                        TimerKind.COUNTDOWN -> {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NumberBox("时", hours, 2) { hours = it }
-                                NumberBox("分", minutes, 2) { minutes = it }
-                                NumberBox("秒", seconds, 2) { seconds = it }
-                            }
-                            if (config == null) Hint(if (total == 0) "请至少设置 1 秒。" else "分和秒应在 0–59 之间。", true)
-                        }
-                        TimerKind.STOPWATCH -> Hint("从零开始累加，暂停后可以继续。", false)
-                    }
-                    if (resets) Hint("修改时长或轮数会重置这个计时器。", true)
+    ThemedDialog(p, pet, if (old == null) "添加计时器" else "编辑${kind.label}",
+        when { resets -> "重置并保存"; old == null -> "添加"; else -> "保存" },
+        dismiss, confirm = { config?.let(save) }, enabled = config != null) {
+        if (old == null) TimerChoices(p, kind, false) { if (it != null) kind = it }
+        OutlinedTextField(value = name, onValueChange = { if (it.length <= 24) name = it },
+            label = { Text("名称（可选）") }, placeholder = { Text(kind.label) },
+            shape = dialogFieldShape, singleLine = true, modifier = Modifier.fillMaxWidth())
+        when (kind) {
+            TimerKind.POMODORO -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberBox("专注", focus, 3) { focus = it }
+                    NumberBox("休息", rest, 3) { rest = it }
+                    NumberBox("轮数", rounds, 2) { rounds = it }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = dismiss) { Text("取消") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = { config?.let(save) }, enabled = config != null,
-                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.on)) {
-                        Text(when { resets -> "重置并保存"; old == null -> "添加"; else -> "保存" })
-                    }
-                }
+                Hint(if (config == null) "专注和休息各 1–180 分钟，轮数 1–12。"
+                    else "专注 $work 分钟，休息 $pause 分钟。共 $count 轮，最后一轮专注后结束。", config == null)
             }
+            TimerKind.COUNTDOWN -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberBox("时", hours, 2) { hours = it }
+                    NumberBox("分", minutes, 2) { minutes = it }
+                    NumberBox("秒", seconds, 2) { seconds = it }
+                }
+                if (config == null) Hint(if (total == 0) "请至少设置 1 秒。" else "分和秒应在 0–59 之间。", true)
+            }
+            TimerKind.STOPWATCH -> Hint("从零开始累加，暂停后可以继续。", false)
         }
+        if (resets) Hint("修改时长或轮数会重置这个计时器。", true)
     }
 }
 
@@ -102,6 +84,6 @@ private fun Hint(message: String, error: Boolean) {
 private fun RowScope.NumberBox(label: String, value: String, limit: Int, update: (String) -> Unit) {
     OutlinedTextField(value = value, onValueChange = {
         if (it.length <= limit && it.all { c -> c in '0'..'9' }) update(it)
-    }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f),
+    }, label = { Text(label) }, shape = dialogFieldShape, singleLine = true, modifier = Modifier.weight(1f),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
 }

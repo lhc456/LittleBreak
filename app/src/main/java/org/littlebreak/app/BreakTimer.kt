@@ -4,23 +4,14 @@ package org.littlebreak.app
 internal class BreakTimer(val interval: Long) {
     init { require(interval > 0) }
 
-    private var left = interval
-    private var lockedAt: Long? = null
     var dueAt: Long? = null
         private set
 
-    fun resume(now: Long) {
-        if (dueAt != null) return
-        val paused = lockedAt
-        if (paused != null && now - paused >= RESET_MS) left = interval
-        dueAt = now + left
-        lockedAt = null
+    fun start(now: Long) {
+        if (dueAt == null) dueAt = now + interval
     }
 
-    fun pause(now: Long) {
-        val due = dueAt ?: return
-        left = (due - now).coerceAtLeast(0)
-        lockedAt = now
+    fun stop() {
         dueAt = null
     }
 
@@ -31,6 +22,4 @@ internal class BreakTimer(val interval: Long) {
         dueAt = now + interval
         return true
     }
-
-    companion object { const val RESET_MS = 120_000L }
 }

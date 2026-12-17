@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.res.Configuration
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.widget.RemoteViews
 import androidx.compose.animation.*
@@ -25,6 +26,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 
 private const val ENTER_MS = 240
 private const val EXIT_MS = 520
@@ -33,8 +37,32 @@ private const val PAUSE_LABEL = "今天不再提醒"
 
 @Composable
 internal fun BreakBanner(
-    show: Boolean, prefs: Options, colors: Palette, acknowledge: () -> Unit, mute: () -> Unit
+    show: Boolean, prefs: Options, acknowledge: () -> Unit, mute: () -> Unit
 ) {
+    val visibility = remember { MutableTransitionState(false) }
+    visibility.targetState = show
+    if (!show && !visibility.currentState && visibility.isIdle) return
+    val dark = if (prefs.night == -1) isSystemInDarkTheme() else prefs.night == 1
+    val colors = palette(prefs.pet, dark, prefs.hue.toFloat().takeIf { prefs.custom })
+    // A separate app window keeps the reminder above editors as well as all tabs.
+    Dialog(onDismissRequest = acknowledge, properties = DialogProperties(
+        usePlatformDefaultWidth = false, dismissOnClickOutside = false
+    )) {
+        val window = (LocalView.current.parent as DialogWindowProvider).window
+        SideEffect {
+            window.setGravity(Gravity.TOP)
+            window.setDimAmount(.18f)
+        }
+        BannerCard(visibility, prefs, colors, acknowledge, mute)
+    }
+}
+
+@Composable
+private fun BannerCard(
+    visibility: MutableTransitionState<Boolean>, prefs: Options, colors: Palette,
+    acknowledge: () -> Unit, mute: () -> Unit
+) {
+    val show = visibility.targetState
     val view = LocalView.current
     LaunchedEffect(show) {
         if (show && view.context.getSystemService(NotificationManager::class.java)
@@ -44,7 +72,7 @@ internal fun BreakBanner(
     }
     val motion = ValueAnimator.areAnimatorsEnabled()
     AnimatedVisibility(
-        visible = show,
+        visibleState = visibility,
         enter = if (motion) slideInVertically(tween(ENTER_MS, easing = LinearOutSlowInEasing)) { -it / 2 } +
             fadeIn(tween(ENTER_MS)) else EnterTransition.None,
         exit = if (motion) slideOutVertically(tween(EXIT_MS, easing = CubicBezierEasing(.4f, 0f, .6f, 1f))) { -it * 2 / 3 } +
@@ -53,21 +81,22 @@ internal fun BreakBanner(
         val shape = RoundedCornerShape(26.dp)
         val wideText = LocalDensity.current.fontScale > 1.35f
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(12.dp)
-            .shadow(10.dp, shape).background(colors.paper, shape)
+            .shadow(10.dp, shape).background(
+                Brush.verticalGradient(listOf(colors.soft, colors.paper)), shape)
             .border(1.dp, colors.wash, shape).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
                 liveRegion = LiveRegionMode.Polite
             }, verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(56.dp).background(colors.soft, RoundedCornerShape(19.dp)),
+                Box(Modifier.size(56.dp).background(colors.paper, RoundedCornerShape(19.dp)),
                     contentAlignment = Alignment.Center) {
                     Image(painterResource(thumbnails[prefs.pet]), null, Modifier.size(49.dp))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                    Text(prefs.prompt, fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                        lineHeight = 24.sp, color = colors.ink)
                     Text("已连续用屏 ${prefs.minutes} 分钟", fontSize = 13.sp,
                         color = colors.ink.copy(alpha = .82f))
+                    Text(prefs.prompt, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                        lineHeight = 27.sp, color = colors.ink)
                 }
                 if (!wideText && prefs.prompt.length <= 8) Canvas(Modifier.size(32.dp)) {
                     fun sparkle(x: Float, y: Float, r: Float) {

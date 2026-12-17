@@ -13,7 +13,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
@@ -168,16 +172,12 @@ internal fun HabitPage(
                         }
                     } else {
                         item {
-                            val sunday = week.plusDays(6)
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton({ weeksAgo++ }) { Text("上周") }
-                                Text("${week.year} 年\n${week.monthValue}/${week.dayOfMonth} – ${sunday.monthValue}/${sunday.dayOfMonth}",
-                                    Modifier.weight(1f), textAlign = TextAlign.Center, color = p.ink,
-                                    fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                                TextButton({ weeksAgo-- }, enabled = weeksAgo > 0) { Text("下周") }
-                            }
-                            Text("${weekLabel}打卡 ${habits.sumOf { it.weekCount(week) }} 次 · 累计 ${habits.sumOf { it.history.size }} 次",
-                                color = p.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            WeekNavigation(week, p, weeksAgo > 0, { weeksAgo++ }, { weeksAgo-- })
+                            StatsLine(
+                                "${weekLabel}打卡 ${habits.sumOf { it.weekCount(week) }} 次 · 累计 ${habits.sumOf { it.history.size }} 次",
+                                MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, color = p.ink),
+                                Modifier.fillMaxWidth()
+                            )
                         }
                         if (habits.isEmpty()) item {
                             Text("还没有习惯。添加后就可以在这里查看每周的打卡记录。", color = p.ink)
@@ -195,7 +195,8 @@ internal fun HabitPage(
                                             Box(Modifier.size(32.dp).background(if (checked) habitColors[h.color] else p.soft,
                                                 CircleShape), contentAlignment = Alignment.Center) {
                                                 if (checked) ControlIcon(Control.CHECK, Color(0xFF38282D), 19.dp)
-                                                else Text(d.dayOfMonth.toString(), color = p.ink, fontSize = 12.sp)
+                                                else Text(d.dayOfMonth.toString(), color = p.ink, maxLines = 1,
+                                                    fontSize = minOf(12f, 19f / LocalDensity.current.fontScale).sp)
                                             }
                                         }
                                     }
@@ -217,7 +218,7 @@ internal fun HabitPage(
             }
         }
         editing?.let { id ->
-            HabitEditor(habits.find { it.id == id }, p, { editing = null }) { habit ->
+            HabitEditor(habits.find { it.id == id }, p, options.pet, { editing = null }) { habit ->
                 store.save(habit)
                 editing = null
                 if (id.isEmpty()) showStats(false)
@@ -226,14 +227,15 @@ internal fun HabitPage(
         }
         habits.find { it.id == archive }?.let { h ->
             val action = if (h.archived) "恢复" else "归档"
-            AlertDialog(onDismissRequest = { archive = null }, title = { Text("$action「${h.title}」？") },
-                text = { Text(if (h.archived) "恢复原来的计划和提醒。" else "停止提醒并移出今日列表。统计记录会保留，随时可以恢复。") },
-                confirmButton = { TextButton({
+            ThemedDialog(p, options.pet, "${action}习惯？", action, { archive = null },
+                confirm = {
                     store.save(h.copy(archived = !h.archived))
                     archive = null
                     if (h.archived && h.reminder != null && !canNotify) ask()
-                }) { Text(action) } },
-                dismissButton = { TextButton({ archive = null }) { Text("取消") } })
+                }) {
+                Text(h.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(if (h.archived) "恢复原来的计划和提醒。" else "停止提醒并移出今日列表。打卡记录会保留，随时可以恢复。")
+            }
         }
     }
 }
@@ -262,5 +264,35 @@ private fun HabitCard(h: Habit, p: Palette, surface: Color, edit: () -> Unit, ar
             }
         }
         content()
+    }
+}
+
+@Composable
+private fun WeekNavigation(week: LocalDate, p: Palette, hasNext: Boolean, previous: () -> Unit, next: () -> Unit) {
+    val sunday = week.plusDays(6)
+    val range = "${week.year}.${week.monthValue}.${week.dayOfMonth} – ${sunday.monthValue}.${sunday.dayOfMonth}"
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(previous, Modifier.semantics { contentDescription = "上周" }) {
+            ControlIcon(Control.PREVIOUS, p.ink)
+        }
+        StatsLine(range, MaterialTheme.typography.titleSmall.copy(color = p.ink),
+            Modifier.weight(1f).clearAndSetSemantics { contentDescription = "$week 至 $sunday" },
+            Alignment.Center)
+        IconButton(next, Modifier.semantics { contentDescription = "下周" }, enabled = hasNext) {
+            ControlIcon(Control.NEXT, p.ink.copy(alpha = if (hasNext) 1f else .35f))
+        }
+    }
+}
+
+@OptIn(ExperimentalTextApi::class)
+@Composable
+private fun StatsLine(text: String, style: TextStyle, modifier: Modifier, alignment: Alignment = Alignment.CenterStart) {
+    val measurer = rememberTextMeasurer()
+    val bold = style.copy(fontWeight = FontWeight.Bold)
+    BoxWithConstraints(modifier, contentAlignment = alignment) {
+        val width = measurer.measure(text, bold, softWrap = false).size.width
+        // Leave room for rounding when the device scales text to integer pixels.
+        val scale = if (width <= constraints.maxWidth) 1f else .97f * constraints.maxWidth / width
+        Text(text, style = bold, fontSize = bold.fontSize * scale, maxLines = 1, softWrap = false)
     }
 }
