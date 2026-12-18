@@ -1,12 +1,10 @@
 package org.littlebreak.app
 
 import android.animation.ValueAnimator
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.res.Configuration
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.widget.RemoteViews
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -37,13 +35,12 @@ private const val PAUSE_LABEL = "今天不再提醒"
 
 @Composable
 internal fun BreakBanner(
-    show: Boolean, prefs: Options, acknowledge: () -> Unit, mute: () -> Unit
+    show: Boolean, prefs: Options, acknowledge: () -> Unit, mute: (() -> Unit)?, snooze: Int = 0,
+    later: () -> Unit = {}, task: TaskAlert? = null
 ) {
     val visibility = remember { MutableTransitionState(false) }
     visibility.targetState = show
     if (!show && !visibility.currentState && visibility.isIdle) return
-    val dark = if (prefs.night == -1) isSystemInDarkTheme() else prefs.night == 1
-    val colors = palette(prefs.pet, dark, prefs.hue.toFloat().takeIf { prefs.custom })
     // A separate app window keeps the reminder above editors as well as all tabs.
     Dialog(onDismissRequest = acknowledge, properties = DialogProperties(
         usePlatformDefaultWidth = false, dismissOnClickOutside = false
@@ -53,23 +50,22 @@ internal fun BreakBanner(
             window.setGravity(Gravity.TOP)
             window.setDimAmount(.18f)
         }
-        BannerCard(visibility, prefs, colors, acknowledge, mute)
+        BannerCard(visibility, prefs, acknowledge, mute, snooze, later, task)
     }
 }
 
 @Composable
-private fun BannerCard(
-    visibility: MutableTransitionState<Boolean>, prefs: Options, colors: Palette,
-    acknowledge: () -> Unit, mute: () -> Unit
+internal fun BannerCard(
+    visibility: MutableTransitionState<Boolean>, prefs: Options,
+    acknowledge: () -> Unit, mute: (() -> Unit)?, snooze: Int = 0,
+    later: () -> Unit = {}, task: TaskAlert? = null
 ) {
+    val dark = if (prefs.night == -1) isSystemInDarkTheme() else prefs.night == 1
+    val colors = palette(prefs.pet, dark, prefs.hue.toFloat().takeIf { prefs.custom })
     val show = visibility.targetState
-    val view = LocalView.current
-    LaunchedEffect(show) {
-        if (show && view.context.getSystemService(NotificationManager::class.java)
-                .currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) {
-            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        }
-    }
+    val ack = if (task == null) ACK_LABEL else "停止提醒"
+    val secondary = if (snooze > 0) "$snooze 分钟后提醒" else PAUSE_LABEL
+    val secondAction = if (snooze > 0) later else mute
     val motion = ValueAnimator.areAnimatorsEnabled()
     AnimatedVisibility(
         visibleState = visibility,
@@ -83,7 +79,7 @@ private fun BannerCard(
         Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(12.dp)
             .shadow(10.dp, shape).background(
                 Brush.verticalGradient(listOf(colors.soft, colors.paper)), shape)
-            .border(1.dp, colors.wash, shape).padding(14.dp),
+            .border(1.dp, colors.wash, shape).verticalScroll(rememberScrollState()).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
                 liveRegion = LiveRegionMode.Polite
@@ -93,9 +89,9 @@ private fun BannerCard(
                     Image(painterResource(thumbnails[prefs.pet]), null, Modifier.size(49.dp))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                    Text("已连续用屏 ${prefs.minutes} 分钟", fontSize = 13.sp,
+                    Text(task?.message ?: "已连续用屏 ${prefs.minutes} 分钟", fontSize = 13.sp,
                         color = colors.ink.copy(alpha = .82f))
-                    Text(prefs.prompt, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                    Text(task?.title ?: prefs.prompt, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                         lineHeight = 27.sp, color = colors.ink)
                 }
                 if (!wideText && prefs.prompt.length <= 8) Canvas(Modifier.size(32.dp)) {
@@ -112,13 +108,15 @@ private fun BannerCard(
                     sparkle(size.width * .82f, size.height * .22f, size.width * .18f)
                 }
             }
-            if (wideText) {
-                BannerAction(Modifier.fillMaxWidth(), ACK_LABEL, colors.accent, colors.on, show, acknowledge)
-                BannerAction(Modifier.fillMaxWidth(), PAUSE_LABEL, colors.soft, colors.ink, show, mute)
+            if (wideText || secondAction == null) {
+                BannerAction(Modifier.fillMaxWidth(), ack, colors.accent, colors.on, show, acknowledge)
+                if (secondAction != null) BannerAction(Modifier.fillMaxWidth(), secondary, colors.soft, colors.ink, show, secondAction)
             } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                BannerAction(Modifier.weight(.46f), ACK_LABEL, colors.accent, colors.on, show, acknowledge)
-                BannerAction(Modifier.weight(.54f), PAUSE_LABEL, colors.soft, colors.ink, show, mute)
+                BannerAction(Modifier.weight(.46f), ack, colors.accent, colors.on, show, acknowledge)
+                BannerAction(Modifier.weight(.54f), secondary, colors.soft, colors.ink, show, secondAction)
             }
+            if (mute != null && snooze > 0)
+                BannerAction(Modifier.fillMaxWidth(), PAUSE_LABEL, colors.paper, colors.ink, show, mute)
         }
     }
 }

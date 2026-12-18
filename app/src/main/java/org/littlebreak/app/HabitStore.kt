@@ -3,7 +3,6 @@ package org.littlebreak.app
 import android.app.*
 import android.content.*
 import android.os.*
-import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -75,6 +74,7 @@ internal class HabitStore private constructor(private val app: Application) {
         })
         prefs.edit().putString("items", rows.toString()).remove("due:${habit.id}").apply()
         entries.value = updated
+        app.taskAlerts.dismiss(app, "habit:${habit.id}")
         notices.cancel(habit.id, ALERT)
         refresh()
     }
@@ -92,7 +92,7 @@ internal class HabitStore private constructor(private val app: Application) {
             val sent = "sent:${h.id}"
             if (!clockChanged && due <= nowMs && Instant.ofEpochMilli(due).atZone(now.zone).toLocalDate() == today &&
                 h.remindsOn(today) && prefs.getString(sent, null) != today.toString()) {
-                if (canNotify()) notify(h)
+                if (canNotify()) app.taskAlerts.post(app, AlertKind.HABIT, h.id, h.title, "${h.plan} · 完成后记得打卡")
                 editor.putString(sent, today.toString())
             }
             val future = h.nextReminder(now)?.toInstant()?.toEpochMilli() ?: Long.MAX_VALUE
@@ -113,16 +113,5 @@ internal class HabitStore private constructor(private val app: Application) {
             } catch (_: SecurityException) { /* Access changed while scheduling. */ }
         }
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
-    }
-
-    private fun notify(h: Habit) {
-        val open = PendingIntent.getActivity(app, ALERT, Intent(app, MainActivity::class.java)
-            .setAction(OPEN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE)
-        notices.notify(h.id, ALERT, NotificationCompat.Builder(app, CHANNEL)
-            .setSmallIcon(R.drawable.ic_break).setContentTitle(h.title)
-            .setContentText("${h.plan} · 完成后记得打卡")
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true)
-            .setContentIntent(open).build())
     }
 }

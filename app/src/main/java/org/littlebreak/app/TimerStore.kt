@@ -8,13 +8,11 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -104,6 +102,7 @@ internal class TimerStore private constructor(private val app: Application) {
         update { list, now ->
             list.mapNotNull { if (it.id == id) action(it, now) else it }
         }
+        app.taskAlerts.dismiss(app, "timer:$id")
         notices.cancel(id, ALERT)
     }
 
@@ -119,6 +118,7 @@ internal class TimerStore private constructor(private val app: Application) {
                 listOf(Timer(id, config).toggle(now)) + others
             }
         }
+        app.taskAlerts.dismiss(app, "timer:$id")
         notices.cancel(id, ALERT)
         return id
     }
@@ -131,7 +131,9 @@ internal class TimerStore private constructor(private val app: Application) {
         val current = entries.value.map { item ->
             item.advance(checkedAt, now) { text ->
                 transitioned = true
-                notify(item, text)
+                if (canNotify()) app.taskAlerts.post(app,
+                    if (item.kind == TimerKind.POMODORO) AlertKind.POMODORO else AlertKind.COUNTDOWN,
+                    item.id, item.config.name, text)
             }
         }
         entries.value = action?.invoke(current, now) ?: current
@@ -154,22 +156,5 @@ internal class TimerStore private constructor(private val app: Application) {
             } catch (_: SecurityException) { /* Access can be revoked between checks. */ }
         }
         alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, next, alarm)
-    }
-
-    private fun notify(item: Timer, text: String) {
-        if (!canNotify()) return
-        val open = PendingIntent.getActivity(app, ALERT, Intent(app, MainActivity::class.java)
-            // Data distinguishes the PendingIntents of simultaneous alerts.
-            .setAction(OPEN).setData(Uri.fromParts("littlebreak", item.id, null))
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_IMMUTABLE)
-        notices.notify(item.id, ALERT, NotificationCompat.Builder(app, CHANNEL)
-            .setSmallIcon(R.drawable.ic_break)
-            .setContentTitle(item.config.name)
-            .setContentText(text)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setAutoCancel(true)
-            .setContentIntent(open)
-            .build())
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<HomeModel>()
+    private var overlayAllowed by mutableStateOf(false)
     private var blocked by mutableStateOf(false)
     private var resumed by mutableStateOf(false)
     private var foreground by mutableStateOf(false)
@@ -59,10 +60,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun manageOverlay() {
+        val app = Uri.parse("package:$packageName")
+        val targets = listOf(
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, app),
+            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+        )
+        for (target in targets) {
+            try {
+                startActivity(target)
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                // Some vendors provide only the list of apps or the app details page.
+            } catch (_: SecurityException) {
+                // Try the less specific settings page.
+            }
+        }
+        android.widget.Toast.makeText(this, "请在系统设置中搜索「悬浮窗」", android.widget.Toast.LENGTH_LONG).show()
+    }
+
     override fun onResume() {
         super.onResume()
+        overlayAllowed = Settings.canDrawOverlays(this)
         resumed = true
         ReminderService.appVisible = true
+        taskAlerts.refresh(this)
         ReminderService.syncScreen(this)
         timers.refresh()
         habits.refresh()
@@ -87,6 +110,11 @@ class MainActivity : ComponentActivity() {
             HabitStore.OPEN -> AppTab.HABITS
             else -> AppTab.HOME
         }
+        val number = intent.getIntExtra("alert", 0)
+        if (number > 0 && tab != AppTab.HOME) {
+            val type = if (tab == AppTab.HABITS) "habit" else "timer"
+            taskAlerts.dismiss(this, type + ":" + intent.data?.schemeSpecificPart, number)
+        }
         openToday = tab == AppTab.HABITS
         timerFromHabit = false
         targetTimer = if (tab == AppTab.TIMERS) intent.data?.schemeSpecificPart else null
@@ -109,6 +137,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         resumed = false
         ReminderService.appVisible = false
+        taskAlerts.refresh(this)
         ReminderService.syncScreen(this)
         super.onPause()
     }
@@ -148,6 +177,8 @@ class MainActivity : ComponentActivity() {
             val options by model.settings.collectAsState()
             val session by ReminderService.session.collectAsState()
             val failure by model.failed.collectAsState()
+            var alerts by rememberSaveable { mutableStateOf<AlertKind?>(null) }
+            val task by taskAlerts.visible.collectAsState()
             var editing by rememberSaveable { mutableStateOf(false) }
             // If the service callback is late, reconcile both the zero crossing
             // and banner expiry. The service alone advances the cycle.
@@ -182,7 +213,7 @@ class MainActivity : ComponentActivity() {
                         if (tab == AppTab.HABITS) {
                             HabitPage(options, window, foreground, habits, habitNotifications, exact,
                                 openToday, { openToday = false }, { selectTab(AppTab.HOME) },
-                                ::askForTimerNotifications, ::settings) { habit ->
+                                ::askForTimerNotifications, ::settings, { alerts = AlertKind.HABIT }) { habit ->
                                 if (!canNotify) askForTimerNotifications()
                                 targetTimer = timers.startHabit(habit)
                                 timerFromHabit = true
@@ -192,13 +223,15 @@ class MainActivity : ComponentActivity() {
                             TimerPage(options, window, foreground, timers, clocks, canNotify, exact,
                                 targetId = targetTimer, onTargetHandled = { targetTimer = null },
                                 onBack = { selectTab(if (timerFromHabit) AppTab.HABITS else AppTab.HOME) },
-                                askNotifications = ::askForTimerNotifications, settings = ::settings)
+                                askNotifications = ::askForTimerNotifications, settings = ::settings,
+                                onAlerts = { alerts = it })
                         } else ReminderHome(
                             options, session, foreground, model, window, failure, blocked,
                             runningTimers = running,
                             onToggle = ::toggle,
                             onDay = { ReminderService.command(this@MainActivity,
                                 if (session?.muted == true) ReminderService.RESUME else ReminderService.TODAY) },
+                            onAlerts = { alerts = AlertKind.SCREEN },
                             onEdit = { editing = true },
                             onPermission = { settings() }
                         )
@@ -206,10 +239,24 @@ class MainActivity : ComponentActivity() {
                 }
                 BottomTabs(options, tab, ::selectTab)
             }
-            if (editing && tab == AppTab.HOME) EditReminder(options, model, onDismiss = { editing = false })
+            if (editing && tab == AppTab.HOME) EditReminder(
+                options, model, overlayAllowed, ::manageOverlay, onDismiss = { editing = false }
+            )
+            alerts?.let { kind ->
+                AlertSettings(options, kind, overlayAllowed, ::manageOverlay,
+                    resumed && task == null && session?.alerting != true) { alerts = null }
+            }
             if (resumed) BreakBanner(session?.alerting == true, options,
                 acknowledge = { ReminderService.command(this, ReminderService.ACK) },
-                mute = { ReminderService.command(this, ReminderService.TODAY) })
+                mute = { ReminderService.command(this, ReminderService.TODAY) },
+                snooze = session?.snooze ?: 0,
+                later = { ReminderService.command(this, ReminderService.LATER) })
+            if (resumed) task?.let { a ->
+                key(a.number) {
+                    BreakBanner(true, options, { taskAlerts.act(this, a, false) }, null,
+                        a.profile.snooze, { taskAlerts.act(this, a, true) }, a)
+                }
+            }
         }
     }
 }

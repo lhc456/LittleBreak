@@ -29,7 +29,7 @@ import java.time.LocalDate
 internal fun HabitPage(
     options: Options, window: Window, visible: Boolean, store: HabitStore, canNotify: Boolean, exact: Boolean,
     openToday: Boolean, handled: () -> Unit, back: () -> Unit, ask: () -> Unit, settings: (Boolean) -> Unit,
-    start: (Habit) -> Unit
+    onAlerts: () -> Unit, start: (Habit) -> Unit
 ) {
     val dark = if (options.night == -1) isSystemInDarkTheme() else options.night == 1
     val p = palette(options.pet, dark, if (options.custom) options.hue.toFloat() else null)
@@ -87,6 +87,7 @@ internal fun HabitPage(
                 Row(Modifier.fillMaxWidth().padding(20.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("习惯", color = p.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f))
+                    AlertButton(p, click = onAlerts)
                     Button(onClick = { editing = "" }, shape = CircleShape, modifier = Modifier.heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.on),
                         contentPadding = PaddingValues(horizontal = 16.dp)) {

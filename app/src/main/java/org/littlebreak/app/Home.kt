@@ -13,9 +13,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +35,7 @@ import kotlin.math.roundToInt
 internal fun ReminderHome(
     prefs: Options, session: Session?, visible: Boolean, model: HomeModel, window: Window,
     failure: Boolean, blocked: Boolean, runningTimers: Int, onToggle: () -> Unit,
-    onDay: () -> Unit, onEdit: () -> Unit, onPermission: () -> Unit
+    onDay: () -> Unit, onAlerts: () -> Unit, onEdit: () -> Unit, onPermission: () -> Unit
 ) {
     val night = when (prefs.night) { 0 -> false; 1 -> true; else -> isSystemInDarkTheme() }
     var hue by remember(prefs.hue) { mutableStateOf(prefs.hue.toFloat()) }
@@ -50,35 +53,38 @@ internal fun ReminderHome(
         }
     }
     val center = Alignment.CenterHorizontally
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.fillMaxSize().background(colors.paper).verticalScroll(rememberScrollState()),
-            horizontalAlignment = center) {
-            Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), horizontalAlignment = center) {
-                Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(colors.sky, colors.wash)))) {
-                    Image(painterResource(scene(prefs.pet, night, active && !muted)), null,
-                        Modifier.padding(top = 36.dp).fillMaxWidth().aspectRatio(360f / 216f),
-                        contentScale = ContentScale.FillBounds)
-                    Row(Modifier.fillMaxWidth().padding(18.dp, 5.dp, 16.dp, 0.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("歇会儿 ✿", color = colors.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f))
-                        val label = if (night) "切换到浅色" else "切换到深色"
-                        Box(Modifier.size(48.dp).clip(CircleShape).background(colors.paper.copy(alpha = .8f))
-                            .clickable(onClickLabel = label) { model.night(!night) }
-                            .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-                            Text(if (night) "☀" else "☾", color = colors.ink, fontSize = 24.sp)
-                        }
+    val headerInset = if (LocalDensity.current.fontScale > 1.25f) 58.dp else 36.dp
+    HomeLayout(colors.paper, headerInset,
+        header = {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors.sky, colors.wash)))) {
+                HomeScene(scene(prefs.pet, night, active && !muted), headerInset)
+                Row(Modifier.fillMaxWidth().padding(18.dp, 5.dp, 16.dp, 0.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("歇会儿 ✿", color = colors.ink, fontSize = 23.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f))
+                    AlertButton(colors, LocalDensity.current.fontScale <= 1.2f, onAlerts)
+                    val label = if (night) "切换到浅色" else "切换到深色"
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(colors.paper.copy(alpha = .8f))
+                        .clickable(onClickLabel = label) { model.night(!night) }
+                        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+                        Text(if (night) "☀" else "☾", color = colors.ink, fontSize = 24.sp)
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                val card = RoundedCornerShape(20.dp)
-                Box(Modifier.padding(horizontal = if (diary) 22.dp else 0.dp)) {
-                    val style = if (diary) Modifier.padding(top = 8.dp).background(colors.ink, card)
-                        .padding(end = 3.dp, bottom = 4.dp).background(colors.paper, card)
-                        .border(2.dp, colors.ink, card) else Modifier
-                    Column(style.fillMaxWidth().padding(horizontal = if (diary) 16.dp else 25.dp)
-                        .padding(top = if (diary) 21.dp else 4.dp, bottom = 18.dp),
-                        horizontalAlignment = center, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            }
+        },
+        controls = {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = center) {
+                Spacer(Modifier.height(4.dp))
+                Box {
+                    // Draw the notebook behind the controls without changing their measured size.
+                    if (diary) {
+                        val card = RoundedCornerShape(20.dp)
+                        Box(Modifier.matchParentSize().padding(horizontal = 12.dp).padding(top = 8.dp)
+                            .background(colors.ink, card).padding(end = 3.dp, bottom = 4.dp)
+                            .background(colors.paper, card).border(2.dp, colors.ink, card))
+                    }
+                    Column(Modifier.fillMaxWidth().padding(start = 25.dp, end = 25.dp, top = 22.dp, bottom = 14.dp),
+                        horizontalAlignment = center, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val title = when {
                             !active -> "提醒已关闭"
                             muted -> "今天不再提醒"
@@ -91,7 +97,7 @@ internal fun ReminderHome(
                         }
                         val due = session?.dueAt
                         if (due != null || alerting) Digits(due ?: 0L, colors.ink, visible)
-                        else Box(Modifier.height(65.dp), contentAlignment = Alignment.Center) {
+                        else Box(Modifier.heightIn(min = 65.dp), contentAlignment = Alignment.Center) {
                             val label = when {
                                 muted -> "明天解锁后重新计时"
                                 active -> "解锁后重新计时"
@@ -156,9 +162,20 @@ internal fun ReminderHome(
                         .background(Color(0xFFFFDD9D)))
                 }
                 Text(if (muted) "今天的剩余时间都不会打扰你" else "息屏即清零 · 解锁后从头计时", color = colors.ink.copy(alpha = .8f),
-                    fontSize = 13.sp, modifier = Modifier.padding(top = if (diary) 12.dp else 0.dp))
-                Canvas(Modifier.fillMaxWidth().padding(22.dp, 15.dp).height(1.dp)) {
-                    drawLine(colors.ink.copy(alpha = .28f), Offset.Zero, Offset(size.width,0f),
+                    fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                // Share a single touch-sized slot so selecting a custom hue never moves the theme row.
+                if (prefs.custom) {
+                    Box(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 25.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(10.dp)
+                            .background(Brush.horizontalGradient((0..6).map { Color.hsl(it*60f,.8f,.7f) }), CircleShape))
+                        Slider(value = hue, onValueChange = { hue = it }, valueRange = 0f..359f,
+                            onValueChangeFinished = { model.tint(hue.roundToInt()) },
+                            colors = SliderDefaults.colors(thumbColor = colors.accent,
+                                activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
+                            modifier = Modifier.semantics { contentDescription = "自选主色调" })
+                    }
+                } else Canvas(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp)) {
+                    drawLine(colors.ink.copy(alpha = .28f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2),
                         strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f)))
                 }
                 Row(Modifier.padding(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -171,8 +188,12 @@ internal fun ReminderHome(
                             .clickable(role = Role.Button) { model.theme(index) }.padding(vertical = 6.dp)) {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = center) {
                                 Image(painterResource(thumbnails[index]), null, Modifier.size(43.dp, 38.dp))
-                                Text(name, fontSize = 13.sp, color = colors.ink, textAlign = TextAlign.Center,
-                                    fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal)
+                                BoxWithConstraints {
+                                    val labelSize = minOf(13f, maxWidth.value / (4.3f * LocalDensity.current.fontScale))
+                                    Text(name, fontSize = labelSize.sp, color = colors.ink,
+                                        textAlign = TextAlign.Center,
+                                        fontWeight = if (chosen) FontWeight.Bold else FontWeight.Normal)
+                                }
                             }
                             if (chosen) Text("✓", color = colors.paper, fontSize = 11.sp,
                                 modifier = Modifier.align(Alignment.TopEnd).padding(end = 3.dp)
@@ -180,18 +201,50 @@ internal fun ReminderHome(
                         }
                     }
                 }
-                if (prefs.custom) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 25.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(10.dp)
-                            .background(Brush.horizontalGradient((0..6).map { Color.hsl(it*60f,.8f,.7f) }), CircleShape))
-                        Slider(value = hue, onValueChange = { hue = it }, valueRange = 0f..359f,
-                            onValueChangeFinished = { model.tint(hue.roundToInt()) },
-                            colors = SliderDefaults.colors(thumbColor = colors.accent,
-                                activeTrackColor = Color.Transparent, inactiveTrackColor = Color.Transparent),
-                            modifier = Modifier.semantics { contentDescription = "自选主色调" })
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    )
+}
+
+@Composable
+private fun HomeScene(resource: Int, headerInset: Dp) {
+    val image = ImageBitmap.imageResource(resource)
+    // Extend the scenery at the edges when space is tight, keeping the pet in proportion.
+    val scenery = remember(image) { ShaderBrush(ImageShader(image, tileModeX = TileMode.Clamp)) }
+    Canvas(Modifier.padding(top = headerInset).fillMaxSize()) {
+        val scale = size.height / image.height
+        val width = size.width / scale
+        val left = (image.width - width) / 2f
+        withTransform({
+            scale(scale, scale, Offset.Zero)
+            translate(-left, 0f)
+        }) {
+            drawRect(scenery, topLeft = Offset(left, 0f), size = Size(width, image.height.toFloat()))
+        }
+    }
+}
+
+// Measure the controls first. Use the remaining height for the illustration,
+// retaining scrolling for short windows, long reminders and large fonts.
+@Composable
+private fun HomeLayout(
+    paper: Color, headerInset: Dp, header: @Composable () -> Unit, controls: @Composable () -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(paper), contentAlignment = Alignment.TopCenter) {
+        val viewport = constraints.maxHeight
+        Layout(
+            content = { header(); controls() },
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+        ) { children, bounds ->
+            val body = children[1].measure(bounds.copy(minHeight = 0))
+            val fullHeight = headerInset.roundToPx() + (bounds.maxWidth * 216f / 360f).roundToInt()
+            val minHeight = (headerInset + 120.dp).roundToPx().coerceAtMost(fullHeight)
+            val height = (viewport - body.height).coerceIn(minHeight, fullHeight)
+            val hero = children[0].measure(Constraints.fixed(bounds.maxWidth, height))
+            layout(bounds.maxWidth, hero.height + body.height) {
+                hero.placeRelative(0, 0)
+                body.placeRelative(0, hero.height)
             }
         }
     }
@@ -244,7 +297,10 @@ internal fun ClockDigits(text: String, ink: Color, modifier: Modifier) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-internal fun EditReminder(prefs: Options, model: HomeModel, onDismiss: () -> Unit) {
+internal fun EditReminder(
+    prefs: Options, model: HomeModel, overlayAllowed: Boolean,
+    manageOverlay: () -> Unit, onDismiss: () -> Unit
+) {
     var minutes by rememberSaveable { mutableStateOf(prefs.minutes.toString()) }
     var message by rememberSaveable { mutableStateOf(prefs.prompt) }
     val valid = (minutes.toIntOrNull() ?: 0) in 1..180 && message.isNotBlank()
@@ -289,6 +345,22 @@ internal fun EditReminder(prefs: Options, model: HomeModel, onDismiss: () -> Uni
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ControlIcon(Control.MOON, p.ink, 18.dp)
                 Text("息屏即清零，解锁后从完整间隔开始。", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(dialogFieldShape).background(p.soft)
+                    .clickable(role = Role.Button, onClick = manageOverlay)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("跨应用悬浮提醒", fontWeight = FontWeight.Bold, color = p.ink)
+                    Text(if (overlayAllowed) "系统已授权 · 在「提醒方式」中可为各功能单独开关。"
+                        else "当前仅发通知。在系统设置中选择「歇会儿」，允许显示在其他应用上层。",
+                        style = MaterialTheme.typography.bodySmall, color = p.ink)
+                }
+                Text(if (overlayAllowed) "管理 ›" else "去授权 ›",
+                    color = p.ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
             if (valid && prefs.minutes != minutes.toIntOrNull()) {
                 Text("保存后将按新间隔重新计时。", style = MaterialTheme.typography.bodySmall)

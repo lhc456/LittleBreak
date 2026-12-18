@@ -8,6 +8,7 @@ internal class ReminderCycle(
     interval: Long,
     mutedOn: Long? = null
 ) {
+    private var normalInterval = interval
     private var timer = BreakTimer(interval)
     var mutedDay = mutedOn
         private set
@@ -19,10 +20,13 @@ internal class ReminderCycle(
     private var previousSleep: Long? = null
 
     val dueAt get() = if (bannerUntil == null && mutedDay == null) timer.dueAt else null
-    val nextEvent get() = bannerUntil ?: dueAt
+    val nextEvent get() = bannerUntil?.takeUnless { it == Long.MAX_VALUE } ?: dueAt
 
     fun changeInterval(interval: Long) {
-        if (timer.interval != interval) reset(interval)
+        if (normalInterval != interval) {
+            normalInterval = interval
+            reset()
+        }
     }
 
     fun mute(day: Long) {
@@ -40,13 +44,17 @@ internal class ReminderCycle(
         if (bannerUntil != null) reset()
     }
 
-    private fun reset(interval: Long = timer.interval) {
+    fun snooze(minutes: Int) {
+        if (bannerUntil != null && minutes > 0) reset(minutes * 60_000L)
+    }
+
+    private fun reset(interval: Long = normalInterval) {
         bannerUntil = null
         timer = BreakTimer(interval)
     }
 
     fun update(now: Long, day: Long, unlocked: Boolean, unlockEvent: Boolean = false,
-               screenOn: Boolean = false, totalSleepMs: Long = 0L) {
+               screenOn: Boolean = false, totalSleepMs: Long = 0L, cardMs: Long = BANNER_MS) {
         // SCREEN_ON also invalidates stale state when SCREEN_OFF was missed.
         val suspended = previousSleep?.let { totalSleepMs - it >= SLEEP_GAP_MS } == true
         previousSleep = totalSleepMs
@@ -57,8 +65,7 @@ internal class ReminderCycle(
             unmute()
         }
         if (!unlocked) {
-            acknowledge()
-            timer.stop()
+            reset()
             return
         }
         val end = bannerUntil
@@ -67,7 +74,7 @@ internal class ReminderCycle(
             acknowledge()
         }
         timer.start(now)
-        if (timer.takeReminder(now)) bannerUntil = now + BANNER_MS
+        if (timer.takeReminder(now)) bannerUntil = if (cardMs == Long.MAX_VALUE) cardMs else now + cardMs
     }
 
     companion object {

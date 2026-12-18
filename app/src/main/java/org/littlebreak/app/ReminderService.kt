@@ -5,6 +5,7 @@ import android.content.*
 import android.os.*
 import android.hardware.display.DisplayManager
 import android.view.Display
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
@@ -12,9 +13,9 @@ import kotlinx.coroutines.flow.*
 import java.io.IOException
 import java.time.LocalDate
 
-internal data class Session(val dueAt: Long?, val muted: Boolean, val bannerUntil: Long?) {
+internal data class Session(val dueAt: Long?, val muted: Boolean, val bannerUntil: Long?, val snooze: Int = 0) {
     val alerting get() = bannerUntil != null
-    val nextEvent get() = bannerUntil ?: dueAt
+    val nextEvent get() = bannerUntil?.takeUnless { it == Long.MAX_VALUE } ?: dueAt
 }
 
 class ReminderService : Service() {
@@ -37,6 +38,7 @@ class ReminderService : Service() {
         }
         internal val session = live.asStateFlow()
         private const val SYNC = "org.littlebreak.app.SYNC"
+        internal const val LATER = "org.littlebreak.app.LATER"
         internal const val ACK = "org.littlebreak.app.ACK"
         internal const val TODAY = "org.littlebreak.app.TODAY"
         internal const val RESUME = "org.littlebreak.app.RESUME"
@@ -60,10 +62,18 @@ class ReminderService : Service() {
     private var options = Options()
     private var started = false
     private var exiting = false
+    private val audio by lazy { AlertAudio(this) }
+    private var current = AlertKind.SCREEN.defaults()
     private var shown: Long? = null
+    private var overlay: BreakOverlay? = null
+    private var delivery = BreakDelivery.NONE
     private var lastMuted: Long? = null
     private var lastStatus: Pair<String, Boolean>? = null
     private val deadline = Runnable { refresh() }
+    private val finishSingle = Runnable {
+        cycle?.acknowledge()
+        refresh()
+    }
     private var wakeChecks = 0
     private val checkUnlock = Runnable { refresh(rechecking = true) }
 
@@ -98,8 +108,9 @@ class ReminderService : Service() {
             if (intent.action == QUIT) {
                 exiting = true
                 handler.removeCallbacks(deadline)
+                audio.stop()
                 scope.cancel()
-                manager.cancel(ALERT)
+                clearExternalReminder()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 live.value = null
                 stopSelf()
@@ -112,6 +123,7 @@ class ReminderService : Service() {
             when (intent.action) {
                 SYNC, SCREEN_BREAK -> Unit
                 ACK -> engine.acknowledge()
+                LATER -> engine.snooze(current.snooze)
                 TODAY -> engine.mute(LocalDate.now().toEpochDay())
                 RESUME -> engine.unmute()
                 else -> return
@@ -134,7 +146,7 @@ class ReminderService : Service() {
             setShowBadge(false)
         })
         ContextCompat.registerReceiver(this, controls, IntentFilter().apply {
-            listOf(ACK, TODAY, RESUME, QUIT, SYNC, SCREEN_BREAK).forEach { addAction(it) }
+            listOf(LATER, ACK, TODAY, RESUME, QUIT, SYNC, SCREEN_BREAK).forEach { addAction(it) }
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         startForeground(STATUS, status("正在准备提醒", false, loading = true))
         lastLit = screenLit()
@@ -191,8 +203,11 @@ class ReminderService : Service() {
                 handler.postDelayed(checkUnlock, 500L)
             }
         }
+        val selected = profile(AlertKind.SCREEN)
+        val canInterrupt = interruptions()
         engine.update(now, LocalDate.now().toEpochDay(), unlocked, wake || rechecking, screenOn,
-            totalSleepMs = now - SystemClock.uptimeMillis())
+            totalSleepMs = now - SystemClock.uptimeMillis(),
+            cardMs = if (canInterrupt) selected.screenCardMs else ReminderCycle.BANNER_MS)
         val mutedOn = engine.mutedDay
         if (lastMuted != mutedOn) {
             lastMuted = mutedOn
@@ -203,18 +218,40 @@ class ReminderService : Service() {
         }
         val banner = engine.bannerUntil
         if (banner != shown) {
+            handler.removeCallbacks(finishSingle)
+            audio.stop()
+            current = selected
+            if (banner != null && canInterrupt) {
+                if (current.vibrate) pulse(true)
+                if (current.sound) audio.play(current) {
+                    if (current.seconds == 0) {
+                        val left = now + ReminderCycle.BANNER_MS - SystemClock.elapsedRealtime()
+                        handler.postDelayed(finishSingle, left.coerceAtLeast(0L))
+                    }
+                }
+            }
+        }
+        val target = breakDelivery(
+            active = banner != null, inApp = appVisible,
+            allowed = banner != null && current.overlay && !appVisible && Settings.canDrawOverlays(this),
+            interruptions = banner != null &&
+                manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL
+        )
+        if (banner != shown || target != delivery) {
+            clearExternalReminder()
             shown = banner
-            if (banner == null) manager.cancel(ALERT)
-            else if (!appVisible) showReminder(banner)
-        } else if (banner != null && appVisible) {
-            // A still-active notification is now presented in the foreground.
-            manager.cancel(ALERT)
+            delivery = target
+            if (banner != null && (target == BreakDelivery.OVERLAY || target == BreakDelivery.NOTIFICATION)) {
+                if (target == BreakDelivery.OVERLAY) showOverlay(banner)
+                // Keep an entry in the shade, even if the top app hides overlays.
+                showReminder(banner)
+            }
         }
         engine.nextEvent?.let {
             handler.postDelayed(deadline, (it - SystemClock.elapsedRealtime()).coerceAtLeast(1))
         }
         val muted = mutedOn != null
-        live.value = Session(engine.dueAt, muted, banner)
+        live.value = Session(engine.dueAt, muted, banner, current.snooze)
         val text = when {
             muted -> "今日已暂停 · 次日解锁后重新计时"
             !unlocked -> "本轮已清零 · 解锁后从 ${options.minutes} 分钟开始"
@@ -239,6 +276,27 @@ class ReminderService : Service() {
         .setAllowSystemGeneratedContextualActions(false)
         .setShowWhen(false)
 
+    private fun clearExternalReminder() {
+        overlay?.close()
+        overlay = null
+        manager.cancel(ALERT)
+    }
+
+    private fun showOverlay(token: Long) {
+        fun send(name: String) {
+            sendBroadcast(Intent(name).setPackage(packageName).putExtra(TOKEN, token))
+        }
+        try {
+            overlay = BreakOverlay(this)
+            overlay?.show(options, { send(ACK) }, { send(TODAY) }, current.snooze, { send(LATER) })
+        } catch (failure: RuntimeException) {
+            // Permission may have changed between the check and WindowManager.addView.
+            android.util.Log.w("ReminderService", "Overlay unavailable, using notification", failure)
+            overlay?.close()
+            overlay = null
+        }
+    }
+
     private fun showReminder(token: Long) {
         val ack = action(ACK, token)
         val card = reminderNotification(options, ack, action(TODAY, token))
@@ -247,7 +305,11 @@ class ReminderService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentTitle(options.prompt)
             .setContentText("已用屏 ${options.minutes} 分钟，歇会儿吧")
-            .setTimeoutAfter(ReminderCycle.BANNER_MS)
+            .setSilent(true)
+            .apply {
+                if (token != Long.MAX_VALUE) setTimeoutAfter((token - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+                if (current.snooze > 0) addAction(0, current.snooze.toString() + " 分钟后提醒", action(LATER, token))
+            }
             .setDeleteIntent(ack)
             .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomHeadsUpContentView(card)
@@ -272,12 +334,14 @@ class ReminderService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(deadline)
         handler.removeCallbacks(checkUnlock)
+        audio.stop()
         scope.cancel()
+        handler.removeCallbacks(finishSingle)
         displays.unregisterDisplayListener(displayEvents)
         unregisterReceiver(events)
         unregisterReceiver(controls)
         live.value = null
-        manager.cancel(ALERT)
+        clearExternalReminder()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

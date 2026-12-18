@@ -28,7 +28,7 @@ internal fun TimerPage(
     options: Options, window: Window, visible: Boolean, store: TimerStore, timers: List<Timer>,
     canNotify: Boolean, exact: Boolean, onBack: () -> Unit,
     targetId: String?, onTargetHandled: () -> Unit,
-    askNotifications: () -> Unit, settings: (Boolean) -> Unit
+    askNotifications: () -> Unit, settings: (Boolean) -> Unit, onAlerts: (AlertKind) -> Unit
 ) {
     val dark = if (options.night == -1) isSystemInDarkTheme() else options.night == 1
     val p = palette(options.pet, dark, if (options.custom) options.hue.toFloat() else null)
@@ -78,6 +78,9 @@ internal fun TimerPage(
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("计时器", color = p.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
+                    AlertButton(p) {
+                        onAlerts(if (filter == TimerKind.COUNTDOWN) AlertKind.COUNTDOWN else AlertKind.POMODORO)
+                    }
                     Button(onClick = { editing = "" }, shape = CircleShape,
                         modifier = Modifier.heightIn(min = 48.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp),
